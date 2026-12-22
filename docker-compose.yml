@@ -1,0 +1,128 @@
+# Local lab stack. Emulator keys are public well-known development values, not secrets.
+# Only the gateway is meant for callers. Other services are published on localhost for the smoke test and drills.
+name: srelab
+
+x-app-environment: &app-environment
+  ASPNETCORE_ENVIRONMENT: Development
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://aspire-dashboard:18889
+  Chaos__Enabled: "false"
+
+x-cosmos-environment: &cosmos-environment
+  Cosmos__Endpoint: http://cosmos-emulator:8081
+  Cosmos__Key: C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==
+  Cosmos__CreateIfMissing: "true"
+
+x-servicebus-environment: &servicebus-environment
+  ServiceBus__ConnectionString: Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true
+
+services:
+  aspire-dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.6.5
+    environment:
+      DASHBOARD__FRONTEND__AUTHMODE: Unsecured
+      DASHBOARD__OTLP__AUTHMODE: Unsecured
+    ports:
+      - "18888:18888"
+      - "4317:18889"
+      - "4318:18890"
+
+  cosmos-emulator:
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-EN20260430
+    environment:
+      # Account metadata advertises this host; without it the SDK dials 127.0.0.1 from inside the other containers.
+      GATEWAY_PUBLIC_ENDPOINT: cosmos-emulator:8081
+    ports:
+      - "8081:8081"
+      - "8080:8080"
+      - "1234:1234"
+
+  sql-edge:
+    image: mcr.microsoft.com/azure-sql-edge:1.0.7
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Srelab!Local1"
+    ports:
+      - "1433:1433"
+
+  servicebus-emulator:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:2.0.1
+    depends_on:
+      - sql-edge
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Srelab!Local1"
+      SQL_SERVER: sql-edge
+      EMULATOR_HTTP_PORT: "5300"
+    volumes:
+      - ./config/servicebus/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
+    ports:
+      - "5672:5672"
+      - "5300:5300"
+
+  inventory-api:
+    build:
+      context: .
+      dockerfile: src/InventoryApi/Dockerfile
+    restart: on-failure
+    depends_on:
+      - cosmos-emulator
+    environment:
+      <<: [*app-environment, *cosmos-environment]
+      OTEL_SERVICE_NAME: inventory-api
+      Cosmos__ContainerName: inventory
+    ports:
+      - "18083:8080"
+
+  payment-api:
+    build:
+      context: .
+      dockerfile: src/PaymentApi/Dockerfile
+    environment:
+      <<: *app-environment
+      OTEL_SERVICE_NAME: payment-api
+    ports:
+      - "18084:8080"
+
+  order-api:
+    build:
+      context: .
+      dockerfile: src/OrderApi/Dockerfile
+    restart: on-failure
+    depends_on:
+      - cosmos-emulator
+      - servicebus-emulator
+      - inventory-api
+      - payment-api
+    environment:
+      <<: [*app-environment, *cosmos-environment, *servicebus-environment]
+      OTEL_SERVICE_NAME: order-api
+      Services__InventoryUrl: http://inventory-api:8080
+      Services__PaymentUrl: http://payment-api:8080
+    ports:
+      - "18082:8080"
+
+  fulfillment-worker:
+    build:
+      context: .
+      dockerfile: src/FulfillmentWorker/Dockerfile
+    restart: on-failure
+    depends_on:
+      - cosmos-emulator
+      - servicebus-emulator
+    environment:
+      <<: [*app-environment, *cosmos-environment, *servicebus-environment]
+      OTEL_SERVICE_NAME: fulfillment-worker
+      ServiceBus__QueueName: order-created
+
+  gateway-api:
+    build:
+      context: .
+      dockerfile: src/GatewayApi/Dockerfile
+    depends_on:
+      - order-api
+    environment:
+      <<: *app-environment
+      OTEL_SERVICE_NAME: gateway-api
+      Services__OrderUrl: http://order-api:8080
+    ports:
+      - "18081:8080"

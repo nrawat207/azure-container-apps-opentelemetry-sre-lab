@@ -1,0 +1,22 @@
+# Keep the build context small: only project sources and build props reach the Docker daemon.
+**/bin/
+**/obj/
+**/.vs/
+**/.vscode/
+**/.idea/
+**/*.user
+**/TestResults/
+.git/
+.github/
+.azure/
+.azdo/
+docs/
+infra/
+scripts/
+tests/
+**/Dockerfile
+docker-compose*.yml
+**/.dockerignore
+**/.env
+**/.env.*
+**/*.md
